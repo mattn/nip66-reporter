@@ -27,7 +27,7 @@ const (
 	KindRelayMonitor = 10166
 )
 
-const version = "0.0.1"
+const version = "0.0.2"
 
 // revision is set at build time via -ldflags "-X main.revision=...".
 var revision = "HEAD"
