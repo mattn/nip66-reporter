@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"log"
 	"strings"
 	"time"
 
@@ -41,6 +43,41 @@ func networkOf(url string) string {
 	}
 }
 
+// infoAttempts is how many times the NIP-11 document is requested.
+const infoAttempts = 3
+
+// infoRetryDelay is the wait before the second attempt; it doubles after that.
+var infoRetryDelay = time.Second
+
+// fetchInfo fetches the NIP-11 document, retrying because a report without it
+// drops the relay's name and supported NIPs. It returns nil if every attempt
+// fails.
+func fetchInfo(ctx context.Context, url string, timeout time.Duration) *nip11.RelayInformationDocument {
+	delay := infoRetryDelay
+	for i := 1; ; i++ {
+		infoCtx, cancel := context.WithTimeout(ctx, timeout)
+		info, err := nip11.Fetch(infoCtx, url)
+		cancel()
+		if err == nil && info.Name == "" && len(info.SupportedNIPs) == 0 {
+			// Fetch ignores the HTTP status, so this may be a JSON error response.
+			err = errors.New("document has no name and no supported_nips")
+		}
+		if err == nil {
+			return &info
+		}
+		log.Printf("%s: nip11 attempt %d/%d: %v", url, i, infoAttempts, err)
+		if i == infoAttempts {
+			return nil
+		}
+		select {
+		case <-time.After(delay):
+			delay *= 2
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
 // probe measures a single relay: its NIP-11 document, connection round-trip
 // time (rtt-open) and a stored-event read round-trip time (rtt-read).
 func probe(ctx context.Context, rawURL string, timeout time.Duration) result {
@@ -48,11 +85,7 @@ func probe(ctx context.Context, rawURL string, timeout time.Duration) result {
 	r := result{URL: url, Network: networkOf(url)}
 
 	// NIP-11 document (best effort; failure does not abort the probe).
-	infoCtx, cancel := context.WithTimeout(ctx, timeout)
-	if info, err := nip11.Fetch(infoCtx, url); err == nil {
-		r.Info = &info
-	}
-	cancel()
+	r.Info = fetchInfo(ctx, url, timeout)
 
 	// rtt-open: time to establish the websocket connection.
 	connCtx, cancel := context.WithTimeout(ctx, timeout)
